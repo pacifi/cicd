@@ -28,47 +28,48 @@ Levantar un entorno GitLab Community Edition on-premise usando Docker Compose y 
 ## Arquitectura del entorno
 
 ```
-┌─────────────────────────────────────┐
-│         Docker Compose              │
-│                                     │
-│  ┌─────────────┐  ┌──────────────┐  │
-│  │  gitlab-ce  │  │gitlab-runner │  │
-│  │  :8080      │◄─│  (polling)   │  │
-│  │  :8443      │  │              │  │
-│  │  :2222      │  └──────────────┘  │
-│  └─────────────┘                    │
-└─────────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│            Docker Compose                │
+│                                          │
+│  ┌─────────────┐      ┌───────────────┐  │
+│  │  gitlab-ce  │◄─────│ gitlab-runner │  │
+│  │  gitlab.local│     │  (polling)    │  │
+│  └─────────────┘      └───────────────┘  │
+│                                          │
+│            red: devops-net               │
+└──────────────────────────────────────────┘
 ```
 
-El runner hace **polling** hacia GitLab — no al revés. Por eso la URL de registro apunta a GitLab usando `host-gateway`.
+El runner hace **polling** hacia GitLab — no al revés.
 
 ---
 
-## Estructura del repositorio
+## Paso 1 — Configurar el archivo hosts
 
-Clonar el repositorio del curso y trabajar desde la raíz:
+**Linux / Mac:**
 
 ```bash
-git clone http://localhost:8080/<usuario>/sigb-upeu.git
-cd sigb-upeu
+echo "127.0.0.1 gitlab.local" | sudo tee -a /etc/hosts
 ```
 
-Todos los archivos de infraestructura viven en la raíz del repo.
+**Windows** (PowerShell como Administrador):
+
+```powershell
+Add-Content -Path "C:\Windows\System32\drivers\etc\hosts" -Value "127.0.0.1 gitlab.local"
+```
 
 ---
 
-## Paso 1 — Crear directorios de datos persistentes
+## Paso 2 — Crear directorios de datos persistentes
 
 Desde la raíz del repo:
 
 ```bash
-mkdir -p gitlab/config
-mkdir -p gitlab/logs
-mkdir -p gitlab/data
+mkdir -p gitlab/config gitlab/logs gitlab/data
 mkdir -p runner/config
 ```
 
-Agregar estos directorios al `.gitignore`:
+Agregar al `.gitignore`:
 
 ```bash
 echo "gitlab/" >> .gitignore
@@ -79,9 +80,9 @@ echo "dependency-check-cache/" >> .gitignore
 
 ---
 
-## Paso 2 — Crear docker-compose.yml
+## Paso 3 — Crear docker-compose.yml
 
-En la raíz del repo crear `docker-compose.yml`:
+En la raíz del repo:
 
 ```yaml
 services:
@@ -93,32 +94,48 @@ services:
     hostname: gitlab.local
     environment:
       GITLAB_OMNIBUS_CONFIG: |
-        external_url 'http://localhost:8080'
+        external_url 'http://gitlab.local'
         gitlab_rails['gitlab_shell_ssh_port'] = 2222
+        gitlab_rails['time_zone'] = 'America/Lima'
+        puma['worker_processes'] = 2
+        sidekiq['concurrency'] = 5
+        prometheus_monitoring['enable'] = false
     ports:
-      - '8080:80'
-      - '8443:443'
+      - '80:80'
+      - '443:443'
       - '2222:22'
     volumes:
       - ./gitlab/config:/etc/gitlab
       - ./gitlab/logs:/var/log/gitlab
       - ./gitlab/data:/var/opt/gitlab
     shm_size: '256m'
+    networks:
+      - devops-net
 
   gitlab-runner:
     image: gitlab/gitlab-runner:latest
     container_name: gitlab-runner
     restart: unless-stopped
+    extra_hosts:
+      - "gitlab.local:host-gateway"
     volumes:
       - ./runner/config:/etc/gitlab-runner
       - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - devops-net
+
+networks:
+  devops-net:
+    name: devops-net
+    driver: bridge
 ```
 
 ---
 
-## Paso 3 — Levantar los contenedores
+## Paso 4 — Levantar los contenedores
 
 ```bash
+docker network create devops-net
 docker compose up -d
 ```
 
@@ -128,65 +145,63 @@ Verificar el estado:
 docker compose ps
 ```
 
-GitLab tarda entre 3 y 5 minutos en iniciar. Esperar hasta que el estado sea `healthy`.
-
-Para monitorear el arranque:
+GitLab está listo cuando aparece en los logs:
 
 ```bash
 docker compose logs -f gitlab
+# Esperar hasta ver: ==> /var/log/gitlab/nginx/current <==
 ```
 
 ---
 
-## Paso 4 — Obtener contraseña inicial de root
+## Paso 5 — Obtener contraseña inicial de root
 
 ```bash
-docker exec gitlab-ce cat /etc/gitlab/initial_root_password
+docker exec gitlab-ce grep 'Password:' /etc/gitlab/initial_root_password
 ```
 
-Abrir `http://localhost:8080` e iniciar sesión con:
+Abrir `http://gitlab.local` e iniciar sesión con:
 - **Usuario:** `root`
 - **Contraseña:** la obtenida en el comando anterior
 
-> **Importante:** cambiar la contraseña inmediatamente en `Preferences > Password`. La contraseña inicial se elimina automáticamente a las 24 horas.
+> Cambiar la contraseña inmediatamente en `Preferences > Password`. Expira en 24 horas.
 
 ---
 
-## Paso 5 — Crear un proyecto en GitLab
+## Paso 6 — Crear un proyecto en GitLab
 
-1. Ir a `http://localhost:8080`
+1. Ir a `http://gitlab.local`
 2. Clic en **New Project > Create blank project**
 3. Nombre: `sigb-upeu`
 4. Visibilidad: **Private**
-5. Clic en **Create project**
-6. Copiar la URL del repositorio
+5. Inicializar con README: sí
+6. Clic en **Create project**
 
 ---
 
-## Paso 6 — Registrar el GitLab Runner
+## Paso 7 — Registrar el GitLab Runner
 
-En GitLab navegar a **Settings > CI/CD > Runners** dentro del proyecto y copiar el **token de registro**.
+En GitLab ir a **Admin Area > Runners > Create instance runner**.
 
-Ejecutar:
+1. Seleccionar plataforma **Linux**
+2. Copiar el token generado (formato `glrt-XXXXXXXXX`)
+3. Ejecutar el registro desde la terminal:
 
 ```bash
-docker exec -it gitlab-runner gitlab-runner register
+docker exec -it gitlab-runner gitlab-runner register \
+  --url http://gitlab.local \
+  --token glrt-XXXXXXXXX
 ```
 
-Ingresar los valores cuando los solicite:
+Cuando solicite los valores:
 
 | Campo | Valor |
 |---|---|
-| GitLab instance URL | `http://host-gateway:8080` |
-| Registration token | (el token copiado del proyecto) |
-| Description | `docker-runner` |
-| Tags | (dejar vacío, Enter) |
+| GitLab instance URL | `http://gitlab.local` (Enter para confirmar) |
 | Executor | `docker` |
 | Default Docker image | `python:3.11-slim` |
 
-> **¿Por qué `host-gateway`?** El runner corre dentro de Docker. Si usara `localhost` apuntaría a sí mismo. `host-gateway` le permite alcanzar el GitLab que también está en Docker en la misma máquina.
-
-Verificar que el runner aparezca como activo en **Settings > CI/CD > Runners**.
+Verificar que el runner aparezca como **Online** en **Admin Area > Runners**.
 
 ---
 
@@ -195,10 +210,28 @@ Verificar que el runner aparezca como activo en **Settings > CI/CD > Runners**.
 | N. | Evidencia | Puntos |
 |---|---|---|
 | 1 | Captura de `docker compose ps` con ambos contenedores corriendo | 5 |
-| 2 | Captura de GitLab en `http://localhost:8080` con sesión iniciada | 5 |
-| 3 | Proyecto creado en GitLab | 5 |
-| 4 | Runner registrado y activo en Settings > Runners | 5 |
+| 2 | Captura de `http://gitlab.local` con sesión iniciada | 5 |
+| 3 | Proyecto `sigb-upeu` creado en GitLab | 5 |
+| 4 | Runner registrado y Online en Admin Area > Runners | 5 |
 | **Total** | | **20** |
+
+---
+
+## Comandos útiles
+
+```bash
+# Ver estado de servicios internos de GitLab
+docker exec gitlab-ce gitlab-ctl status
+
+# Ver uso de recursos
+docker stats gitlab-ce --no-stream
+
+# Reiniciar GitLab
+docker compose restart gitlab-ce
+
+# Detener todo
+docker compose down
+```
 
 ---
 
@@ -206,10 +239,11 @@ Verificar que el runner aparezca como activo en **Settings > CI/CD > Runners**.
 
 | Problema | Solución |
 |---|---|
-| GitLab tarda mucho | Esperar 5 min. Verificar con `docker compose logs gitlab \| tail -20` |
-| No abre `localhost:8080` | Verificar que el puerto no esté ocupado con `netstat -an \| grep 8080` |
-| Runner no conecta a GitLab | Usar `host-gateway`, no `localhost` |
-| Error `permission denied` en docker.sock | En Linux: `sudo chmod 666 /var/run/docker.sock` |
+| `http://gitlab.local` no carga | Verificar que `/etc/hosts` tenga `127.0.0.1 gitlab.local` |
+| Error 502 Bad Gateway | GitLab todavía iniciando — esperar 3-5 minutos |
+| Runner: `is not valid` al registrar | Verificar que `extra_hosts: gitlab.local:host-gateway` esté en el compose |
+| Runner nunca contacta GitLab | Verificar que ambos contenedores estén en la red `devops-net` |
+| `permission denied` en docker.sock | En Linux: `sudo chmod 666 /var/run/docker.sock` |
 
 ---
 

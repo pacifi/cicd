@@ -1,0 +1,13 @@
+gitlab/
+runner/
+sonarqube/
+dependency-check-cache/
+gitlab/
+runner/
+sonarqube/
+dependency-check-cache/
+data
+config
+gitlab
+logs
+runner
